@@ -7,3 +7,6 @@ frontend/dist/
 frontend/.angular/
 /.idea/
 frontend/.vscode/
+.env.production
+deploy/certs/*.crt
+deploy/certs/*.pem
