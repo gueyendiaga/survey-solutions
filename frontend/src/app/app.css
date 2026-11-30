@@ -1,1 +1,26 @@
 
+.workspace-switcher {
+  margin: 0 4px 16px;
+}
+
+.workspace-error {
+  margin: -8px 6px 12px;
+  color: #963b3b;
+  font-size: 11px;
+}
+
+.sidebar-collapsed .workspace-switcher {
+  width: 100%;
+  margin: 24px 0 0;
+}
+
+.sidebar-collapsed .workspace-error {
+  display: none;
+}
+
+@media (max-width: 680px) {
+  .workspace-switcher,
+  .sidebar-collapsed .workspace-switcher {
+    margin: 0 0 10px;
+  }
+}

@@ -35,6 +35,11 @@ export function dashboardResponse() {
   };
 }
 
+/** Catalogue seul (GET /api/questionnaires), sans les indicateurs du tableau de bord. */
+export function questionnairesResponse() {
+  return dashboardResponse().Questionnaires;
+}
+
 export function syncResponse() {
   return { inProgress: false, lastSuccessAt: '2026-11-09T10:00:00Z', interviewCount: 2, lastStatus: 'SUCCEEDED', lastError: null };
 }

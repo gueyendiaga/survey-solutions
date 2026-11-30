@@ -11,8 +11,7 @@ import { AuthService } from './core/services/auth.service';
 import { DashboardChartComponent } from './shared/components/dashboard-chart/dashboard-chart';
 import {
   BASE, QUESTIONNAIRE_ID, analyticsResponse, completenessResponse, dashboardResponse, fieldworkResponse,
-  filterOptionsResponse, operationsResponse, ageQuestion, syncResponse
-} from './testing/fixtures';
+  filterOptionsResponse, operationsResponse, ageQuestion, syncResponse, questionnairesResponse } from './testing/fixtures';
 
 const QUESTIONNAIRE_URL = `/questionnaires/${QUESTIONNAIRE_ID}/1`;
 
@@ -72,7 +71,7 @@ describe('Application routée', () => {
 
   async function openQuestionnaire(tab = 'suivi-terrain', questions = [ageQuestion()]): Promise<void> {
     await harness.navigateByUrl(`${QUESTIONNAIRE_URL}/${tab}`);
-    http.expectOne('/api/dashboard').flush(dashboardResponse());
+    http.expectOne('/api/questionnaires').flush(questionnairesResponse());
     flushQuestionnaireOpening(tab, questions);
     await harness.fixture.whenStable();
     harness.detectChanges();
@@ -118,7 +117,9 @@ describe('Application routée', () => {
 
   it('ouvre un questionnaire depuis le catalogue sur le suivi terrain', async () => {
     await harness.navigateByUrl('/questionnaires');
-    http.expectOne('/api/dashboard').flush(dashboardResponse());
+    // Le catalogue ne demande pas les indicateurs globaux (lecture de toutes les interviews HQ).
+    http.expectOne('/api/questionnaires').flush(questionnairesResponse());
+    http.expectNone('/api/dashboard');
     harness.detectChanges();
     expect(page().querySelector('tbody')?.textContent).toContain('Test questionnaire');
     expect(page().querySelector('tbody')?.textContent).toContain('survey_variable');
@@ -171,14 +172,14 @@ describe('Application routée', () => {
 
   it('redirige l’adresse sans onglet vers le suivi terrain', async () => {
     await harness.navigateByUrl(QUESTIONNAIRE_URL);
-    http.expectOne('/api/dashboard').flush(dashboardResponse());
+    http.expectOne('/api/questionnaires').flush(questionnairesResponse());
     flushQuestionnaireOpening();
     expect(url()).toBe(`${QUESTIONNAIRE_URL}/suivi-terrain`);
   });
 
   it('signale un questionnaire introuvable', async () => {
     await harness.navigateByUrl('/questionnaires/inconnu/9/variables');
-    http.expectOne('/api/dashboard').flush(dashboardResponse());
+    http.expectOne('/api/questionnaires').flush(questionnairesResponse());
     await harness.fixture.whenStable();
     harness.detectChanges();
     expect(page().querySelector('h1')?.textContent).toContain('Questionnaire introuvable');
@@ -480,7 +481,7 @@ describe('Attente de l’import des données', () => {
     const harness = await RouterTestingHarness.create();
     jasmine.clock().install();
     await harness.navigateByUrl(`${QUESTIONNAIRE_URL}/suivi-terrain`);
-    http.expectOne('/api/dashboard').flush(dashboardResponse());
+    http.expectOne('/api/questionnaires').flush(questionnairesResponse());
     http.expectOne(`${BASE}/sync`).flush({ inProgress: false, lastSuccessAt: null, interviewCount: null, lastStatus: null, lastError: null });
     http.expectOne(`${BASE}/filter-options`).flush({ supervisors: [], interviewers: [], statuses: [] });
     http.expectOne((request) => request.url === `${BASE}/fieldwork`).flush({ detail: 'Synchronisation en cours', syncPending: true }, pending);

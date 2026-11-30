@@ -29,6 +29,14 @@ public class ApiExceptionHandler {
         return problem;
     }
 
+    /** 409 + noWorkspace : le frontend affiche l'état « aucun workspace ». */
+    @ExceptionHandler(com.surveysolutions.analytics.surveysolutions.NoWorkspaceException.class)
+    ProblemDetail handleNoWorkspace(com.surveysolutions.analytics.surveysolutions.NoWorkspaceException exception) {
+        ProblemDetail problem = problem(HttpStatus.CONFLICT, exception.getMessage());
+        problem.setProperty("noWorkspace", true);
+        return problem;
+    }
+
     @ExceptionHandler(InterviewActionConflictException.class)
     ProblemDetail handleInterviewActionConflict(InterviewActionConflictException exception) {
         return problem(HttpStatus.CONFLICT, exception.getMessage());

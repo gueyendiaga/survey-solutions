@@ -44,7 +44,7 @@ public class SyncService implements DisposableBean, ApplicationEventPublisherAwa
 
     public enum Trigger { SCHEDULED, MANUAL, ON_DEMAND }
 
-    private record VersionKey(UUID questionnaireId, long version) {}
+    private record VersionKey(UUID questionnaireId, long version, String workspace) {}
 
     private final SurveySolutionsService surveySolutions;
     private final SurveySolutionsExportClient exportClient;
@@ -105,14 +105,15 @@ public class SyncService implements DisposableBean, ApplicationEventPublisherAwa
      * cours.
      */
     public boolean requestSync(UUID questionnaireId, long version, Trigger trigger) {
-        HqApiUserPrincipal principal = HqCredentialContext.current();
-        VersionKey key = new VersionKey(questionnaireId, version);
+        // Workspace figé à la demande : un changement de workspace ensuite n'affecte pas l'import.
+        HqCredentialContext.Snapshot credentials = boundSnapshot();
+        VersionKey key = new VersionKey(questionnaireId, version, credentials.workspace());
         if (!pending.add(key)) {
             return false;
         }
         worker.submit(() -> {
             try {
-                HqCredentialContext.with(principal,
+                HqCredentialContext.with(credentials,
                         () -> synchronize(questionnaireId, version, trigger, null));
             } finally {
                 pending.remove(key);
@@ -122,15 +123,22 @@ public class SyncService implements DisposableBean, ApplicationEventPublisherAwa
     }
 
     public boolean isPending(UUID questionnaireId, long version) {
-        return pending.contains(new VersionKey(questionnaireId, version));
+        return pending.contains(new VersionKey(questionnaireId, version, surveySolutions.currentWorkspace()));
     }
 
+    /** Dernière synchronisation de la version depuis le workspace courant. */
     public Optional<SyncRun> latestSync(UUID questionnaireId, long version) {
-        return repository.latestSync(questionnaireId, version);
+        return repository.latestSync(questionnaireId, version, surveySolutions.currentWorkspace());
     }
 
+    /** Données de la version en base, si elles viennent du workspace courant. */
     public Optional<SyncRun> latestSuccessfulSync(UUID questionnaireId, long version) {
-        return repository.latestSuccessfulSync(questionnaireId, version);
+        return repository.latestSuccessfulSync(questionnaireId, version, surveySolutions.currentWorkspace());
+    }
+
+    /** Identifiants et workspace effectif de l'appel en cours, à transmettre au fil d'import. */
+    private HqCredentialContext.Snapshot boundSnapshot() {
+        return new HqCredentialContext.Snapshot(HqCredentialContext.current(), surveySolutions.currentWorkspace());
     }
 
     /**
@@ -148,12 +156,14 @@ public class SyncService implements DisposableBean, ApplicationEventPublisherAwa
 
     private void synchronizeChangedQuestionnairesForUser() {
         try {
+            HqCredentialContext.Snapshot credentials = boundSnapshot();
             for (Questionnaire questionnaire : surveySolutions.getQuestionnaires()) {
                 UUID questionnaireId = UUID.fromString(questionnaire.questionnaireId());
                 long version = questionnaire.version();
-                VersionKey key = new VersionKey(questionnaireId, version);
+                VersionKey key = new VersionKey(questionnaireId, version, credentials.workspace());
                 String fingerprint = surveySolutions.getDataFingerprint(questionnaireId, version);
-                Optional<SyncRun> lastSuccess = repository.latestSuccessfulSync(questionnaireId, version);
+                Optional<SyncRun> lastSuccess =
+                        repository.latestSuccessfulSync(questionnaireId, version, credentials.workspace());
                 boolean unchanged = lastSuccess
                         .map(run -> fingerprint.equals(run.hqFingerprint()))
                         .orElse(false);
@@ -162,16 +172,17 @@ public class SyncService implements DisposableBean, ApplicationEventPublisherAwa
                 if (unchanged || nothingToImport || !pending.add(key)) {
                     continue;
                 }
-                HqApiUserPrincipal principal = HqCredentialContext.current();
                 worker.submit(() -> {
                     try {
-                        HqCredentialContext.with(principal,
+                        HqCredentialContext.with(credentials,
                                 () -> synchronize(questionnaireId, version, Trigger.SCHEDULED, fingerprint));
                     } finally {
                         pending.remove(key);
                     }
                 });
             }
+        } catch (com.surveysolutions.analytics.surveysolutions.NoWorkspaceException exception) {
+            // Compte sans workspace : rien à synchroniser.
         } catch (RuntimeException exception) {
             LOG.warn("Revue planifiée du catalogue HQ impossible : {}", exception.getMessage());
         }
@@ -195,7 +206,8 @@ public class SyncService implements DisposableBean, ApplicationEventPublisherAwa
                         questionnaireId, version, exception.getMessage());
             }
         }
-        long syncId = repository.startSync(questionnaireId, version, trigger.name(), fingerprint);
+        long syncId = repository.startSync(
+                questionnaireId, version, surveySolutions.currentWorkspace(), trigger.name(), fingerprint);
         Path archive = null;
         try {
             Questionnaire questionnaire = surveySolutions.getQuestionnaires().stream()

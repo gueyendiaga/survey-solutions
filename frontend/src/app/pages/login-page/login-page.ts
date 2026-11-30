@@ -53,13 +53,27 @@ export class LoginPageComponent implements OnInit {
         if (error instanceof HttpErrorResponse && error.status === 503) {
           this.error.set('');
         } else {
-          this.error.set(error instanceof HttpErrorResponse && error.status === 401
-            ? 'Identifiant ou mot de passe incorrect.'
-            : 'La connexion a échoué. Vérifiez vos identifiants et réessayez.');
+          this.error.set(loginErrorMessage(error));
         }
         this.password = '';
         this.submitting.set(false);
       }
     });
   }
+}
+
+/** Message affiché quand HQ refuse la connexion. */
+export function loginErrorMessage(error: unknown): string {
+  if (error instanceof HttpErrorResponse) {
+    if (error.status === 401) {
+      return 'Identifiant ou mot de passe incorrect.';
+    }
+    const body = error.error as { code?: string; workspace?: string } | null;
+    if (error.status === 403 && body?.code === 'HQ_ACCESS_DENIED') {
+      const workspace = body.workspace ? ` « ${body.workspace} »` : '';
+      return `Identifiants reconnus par HQ, mais ce compte n’a pas accès au workspace${workspace} `
+        + 'ou n’a pas le rôle API user. Contactez l’administrateur du HQ.';
+    }
+  }
+  return 'La connexion a échoué. Vérifiez vos identifiants et réessayez.';
 }

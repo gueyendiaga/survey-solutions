@@ -1,5 +1,9 @@
 server:
   port: 8081
+  # Derrière nginx (et le reverse proxy HTTPS de l'hôte) : respecter X-Forwarded-Proto/Host pour
+  # que les cookies de session et CSRF soient marqués Secure en HTTPS.
+  forward-headers-strategy: ${ANALYTICS_FORWARD_HEADERS:framework}
+  shutdown: graceful
   error:
     include-message: never
   servlet:
@@ -16,6 +20,9 @@ spring:
     password: ${ANALYTICS_DB_PASSWORD:}
   flyway:
     enabled: true
+    placeholders:
+      # Workspace des données déjà importées avant la prise en charge de plusieurs workspaces.
+      configured-workspace: ${SURVEY_SOLUTIONS_WORKSPACE:primary}
 
 survey-solutions:
   base-url: ${SURVEY_SOLUTIONS_BASE_URL:http://localhost:8080}

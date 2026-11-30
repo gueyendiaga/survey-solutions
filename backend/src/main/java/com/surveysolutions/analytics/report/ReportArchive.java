@@ -66,13 +66,23 @@ public class ReportArchive {
                 id).stream().findFirst();
     }
 
-    public record VersionRef(UUID questionnaireId, long version) {}
+    /** @param workspace workspace HQ d'où viennent les données (null : sans workspace ou inconnu) */
+    public record VersionRef(UUID questionnaireId, long version, String workspace) {}
 
-    /** Versions ayant au moins une interview importée : candidates au rapport automatique. */
+    /**
+     * Versions ayant au moins une interview importée : candidates au rapport automatique, avec le
+     * workspace de leur dernier import réussi.
+     */
     public List<VersionRef> versionsWithInterviews() {
         return jdbc.query("""
-                SELECT DISTINCT questionnaire_id, version FROM interview WHERE status <> 'Deleted'
+                SELECT v.questionnaire_id, v.version,
+                       (SELECT s.workspace FROM sync_run s
+                        WHERE s.questionnaire_id = v.questionnaire_id AND s.version = v.version
+                          AND s.status = 'SUCCEEDED'
+                        ORDER BY s.finished_at DESC, s.id DESC LIMIT 1) AS workspace
+                FROM (SELECT DISTINCT questionnaire_id, version FROM interview WHERE status <> 'Deleted') v
                 ORDER BY 1, 2
-                """, (rs, rowNum) -> new VersionRef(rs.getObject("questionnaire_id", UUID.class), rs.getLong("version")));
+                """, (rs, rowNum) -> new VersionRef(
+                        rs.getObject("questionnaire_id", UUID.class), rs.getLong("version"), rs.getString("workspace")));
     }
 }

@@ -1,6 +1,8 @@
 package com.surveysolutions.analytics.report;
 
 import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -38,31 +40,46 @@ public class ReportScheduler {
 
     @Scheduled(cron = "${survey-solutions.report-cron:0 0 7 * * *}", zone = "Africa/Dakar")
     public void generateDailyReports() {
-        HqApiUserPrincipal principal = sessionRegistry.getAllPrincipals().stream()
+        List<HqApiUserPrincipal> principals = sessionRegistry.getAllPrincipals().stream()
                 .filter(HqApiUserPrincipal.class::isInstance)
                 .map(HqApiUserPrincipal.class::cast)
                 .filter(user -> !sessionRegistry.getAllSessions(user, false).isEmpty())
-                .findFirst()
-                .orElse(null);
-        if (principal == null) {
+                .toList();
+        if (principals.isEmpty()) {
             LOG.info("Rapports automatiques ignorés : aucun utilisateur HQ connecté.");
             return;
         }
-        HqCredentialContext.with(principal, this::generateDailyReportsForUser);
+        for (ReportArchive.VersionRef version : archive.versionsWithInterviews()) {
+            // Chaque version est générée avec un utilisateur connecté ayant accès à son workspace.
+            Optional<HqApiUserPrincipal> principal = principals.stream()
+                    .filter(user -> hasAccess(user, version.workspace()))
+                    .findFirst();
+            if (principal.isEmpty()) {
+                LOG.info("Rapport automatique ignoré pour {} v{} : aucun utilisateur connecté au workspace {}.",
+                        version.questionnaireId(), version.version(), version.workspace());
+                continue;
+            }
+            HqCredentialContext.Snapshot credentials = new HqCredentialContext.Snapshot(
+                    principal.get(), version.workspace() == null ? principal.get().workspace() : version.workspace());
+            HqCredentialContext.with(credentials, () -> generate(version));
+        }
     }
 
-    private void generateDailyReportsForUser() {
-        for (ReportArchive.VersionRef version : archive.versionsWithInterviews()) {
-            try {
-                ReportService.ReportFile file =
-                        reports.generate(version.questionnaireId(), version.version(), NO_FILTER);
-                archive.save(version.questionnaireId(), version.version(), "SCHEDULED", file, Instant.now());
-                archive.prune(version.questionnaireId(), version.version(), retention);
-                LOG.info("Rapport automatique archivé : {}", file.filename());
-            } catch (RuntimeException exception) {
-                LOG.warn("Rapport automatique impossible pour {} v{} : {}",
-                        version.questionnaireId(), version.version(), exception.getMessage());
-            }
+    private static boolean hasAccess(HqApiUserPrincipal user, String workspace) {
+        return workspace == null || user.workspaces() == null
+                || user.workspaces().stream().anyMatch(item -> item.name().equals(workspace));
+    }
+
+    private void generate(ReportArchive.VersionRef version) {
+        try {
+            ReportService.ReportFile file =
+                    reports.generate(version.questionnaireId(), version.version(), NO_FILTER);
+            archive.save(version.questionnaireId(), version.version(), "SCHEDULED", file, Instant.now());
+            archive.prune(version.questionnaireId(), version.version(), retention);
+            LOG.info("Rapport automatique archivé : {}", file.filename());
+        } catch (RuntimeException exception) {
+            LOG.warn("Rapport automatique impossible pour {} v{} : {}",
+                    version.questionnaireId(), version.version(), exception.getMessage());
         }
     }
 }

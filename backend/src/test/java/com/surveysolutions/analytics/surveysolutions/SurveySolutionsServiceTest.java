@@ -77,18 +77,32 @@ class SurveySolutionsServiceTest {
                 .andExpect(header(HttpHeaders.AUTHORIZATION, "Basic YXBpLXVzZXI6c2VjcmV0"))
                 .andRespond(withSuccess(questionnairePage(1, 1), MediaType.APPLICATION_JSON));
 
-        assertThat(new SurveySolutionsService(builder.build()).isApiUser("api-user", "secret")).isTrue();
+        assertThat(new SurveySolutionsService(builder.build()).checkApiUser("api-user", "secret"))
+                .isEqualTo(SurveySolutionsService.ApiUserCheck.VALID);
         server.verify();
     }
 
     @Test
-    void rejectsHeadquartersCredentialsThatAreNotAuthorizedForTheApi() {
+    void reportsHeadquartersAccountsWithoutAccessToTheWorkspace() {
         RestClient.Builder builder = RestClient.builder().baseUrl("http://hq.test");
         MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
         server.expect(requestTo("http://hq.test/api/v1/questionnaires?limit=1&offset=1"))
                 .andRespond(withStatus(HttpStatus.FORBIDDEN));
 
-        assertThat(new SurveySolutionsService(builder.build()).isApiUser("reader", "secret")).isFalse();
+        assertThat(new SurveySolutionsService(builder.build()).checkApiUser("reader", "secret"))
+                .isEqualTo(SurveySolutionsService.ApiUserCheck.ACCESS_DENIED);
+        server.verify();
+    }
+
+    @Test
+    void reportsCredentialsRejectedByHeadquarters() {
+        RestClient.Builder builder = RestClient.builder().baseUrl("http://hq.test");
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo("http://hq.test/api/v1/questionnaires?limit=1&offset=1"))
+                .andRespond(withStatus(HttpStatus.UNAUTHORIZED));
+
+        assertThat(new SurveySolutionsService(builder.build()).checkApiUser("reader", "wrong"))
+                .isEqualTo(SurveySolutionsService.ApiUserCheck.INVALID_CREDENTIALS);
         server.verify();
     }
 
@@ -501,6 +515,157 @@ class SurveySolutionsServiceTest {
     private String assignment(int id) {
         return "{\"Id\":" + id + ",\"ResponsibleName\":\"enq\",\"Quantity\":2,"
                 + "\"InterviewsCount\":1,\"Archived\":false}";
+    }
+
+    private static final String WORKSPACES = """
+            {"Workspaces": [
+              {"Name": "endes", "DisplayName": "endes", "DisabledAtUtc": null},
+              {"Name": "rvagrspil", "DisplayName": "Recensement des véhicules", "DisabledAtUtc": null},
+              {"Name": "ancien", "DisplayName": "Ancien", "DisabledAtUtc": "2025-01-01T00:00:00Z"}
+            ], "TotalCount": 3, "Offset": 0, "Limit": 100}
+            """;
+
+    @Test
+    void listsTheActiveWorkspacesOfTheAccount() {
+        RestClient.Builder builder = RestClient.builder().baseUrl("http://hq.test");
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo("http://hq.test/api/v1/workspaces?offset=0&limit=100"))
+                .andExpect(header(HttpHeaders.AUTHORIZATION, "Basic YXBpLXVzZXI6c2VjcmV0"))
+                .andRespond(withSuccess(WORKSPACES, MediaType.APPLICATION_JSON));
+
+        var listing = new SurveySolutionsService(builder.build()).listWorkspaces("api-user", "secret", "endes");
+
+        assertThat(listing.check()).isEqualTo(SurveySolutionsService.ApiUserCheck.VALID);
+        assertThat(listing.supported()).isTrue();
+        assertThat(listing.workspaces()).extracting(SurveySolutionsDtos.HqWorkspace::name)
+                .containsExactly("endes", "rvagrspil");
+        server.verify();
+    }
+
+    @Test
+    void listsWorkspacesThroughTheConfiguredWorkspaceWhenTheRootRouteIsForbidden() {
+        RestClient.Builder builder = RestClient.builder().baseUrl("http://hq.test");
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo("http://hq.test/api/v1/workspaces?offset=0&limit=100"))
+                .andRespond(withStatus(HttpStatus.FORBIDDEN));
+        server.expect(requestTo("http://hq.test/endes/api/v1/workspaces?offset=0&limit=100"))
+                .andRespond(withSuccess(WORKSPACES, MediaType.APPLICATION_JSON));
+
+        var listing = new SurveySolutionsService(builder.build()).listWorkspaces("api-user", "secret", "endes");
+
+        assertThat(listing.workspaces()).extracting(SurveySolutionsDtos.HqWorkspace::name)
+                .containsExactly("endes", "rvagrspil");
+        server.verify();
+    }
+
+    @Test
+    void reportsRejectedCredentialsAndHeadquartersWithoutWorkspaces() {
+        RestClient.Builder builder = RestClient.builder().baseUrl("http://hq.test");
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo("http://hq.test/api/v1/workspaces?offset=0&limit=100"))
+                .andRespond(withStatus(HttpStatus.UNAUTHORIZED));
+        server.expect(requestTo("http://hq.test/api/v1/workspaces?offset=0&limit=100"))
+                .andRespond(withStatus(HttpStatus.NOT_FOUND));
+        SurveySolutionsService service = new SurveySolutionsService(builder.build());
+
+        assertThat(service.listWorkspaces("api-user", "wrong", "").check())
+                .isEqualTo(SurveySolutionsService.ApiUserCheck.INVALID_CREDENTIALS);
+        assertThat(service.listWorkspaces("api-user", "secret", "").supported()).isFalse();
+        server.verify();
+    }
+
+    @Test
+    void checksTheApiRoleOnTheRequestedWorkspace() {
+        RestClient.Builder builder = RestClient.builder().baseUrl("http://hq.test");
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo("http://hq.test/rvagrspil/api/v1/questionnaires?limit=1&offset=1"))
+                .andRespond(withSuccess(questionnairePage(1, 1), MediaType.APPLICATION_JSON));
+
+        assertThat(new SurveySolutionsService(builder.build()).checkApiUser("api-user", "secret", "rvagrspil"))
+                .isEqualTo(SurveySolutionsService.ApiUserCheck.VALID);
+        server.verify();
+    }
+
+    @Test
+    void sendsRequestsToTheWorkspaceSelectedInTheSession() {
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        SurveySolutionsProperties properties = new SurveySolutionsProperties();
+        properties.setBaseUrl("http://hq.test");
+        properties.setWorkspace("primary");
+        HqApiUserPrincipal principal = new HqApiUserPrincipal("api-user", "secret", java.util.List.of(
+                new HqApiUserPrincipal.Workspace("endes", "endes"),
+                new HqApiUserPrincipal.Workspace("rvagrspil", "Recensement")));
+        assertThat(principal.workspace()).isEqualTo("endes");
+        assertThat(principal.selectWorkspace("primary")).isFalse();
+        assertThat(principal.selectWorkspace("rvagrspil")).isTrue();
+        SessionRegistryImpl sessions = new SessionRegistryImpl();
+        sessions.registerNewSession("active-session", principal);
+        server.expect(requestTo("http://hq.test/rvagrspil/api/v1/questionnaires?limit=40&offset=1"))
+                .andRespond(withSuccess(questionnairePage(1, 1), MediaType.APPLICATION_JSON));
+        // Un traitement planifié garde le workspace figé à sa création.
+        server.expect(requestTo("http://hq.test/endes/api/v1/questionnaires?limit=40&offset=1"))
+                .andRespond(withSuccess(questionnairePage(1, 1), MediaType.APPLICATION_JSON));
+        SecurityContextHolder.getContext().setAuthentication(UsernamePasswordAuthenticationToken.authenticated(
+                principal, null, java.util.List.of()));
+        try {
+            SurveySolutionsService service = new SurveySolutionsService(
+                    new SurveySolutionsClientFactory(builder, properties, sessions));
+
+            assertThat(service.getQuestionnaires()).hasSize(1);
+            assertThat(HqCredentialContext.with(new HqCredentialContext.Snapshot(principal, "endes"),
+                    service::getQuestionnaires)).hasSize(1);
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
+        server.verify();
+    }
+
+    @Test
+    void refusesHeadquartersRequestsWhenTheAccountHasNoWorkspace() {
+        SurveySolutionsProperties properties = new SurveySolutionsProperties();
+        properties.setBaseUrl("http://hq.test");
+        properties.setWorkspace("primary");
+        HqApiUserPrincipal principal = new HqApiUserPrincipal("api-user", "secret", java.util.List.of());
+        SessionRegistryImpl sessions = new SessionRegistryImpl();
+        sessions.registerNewSession("active-session", principal);
+        SecurityContextHolder.getContext().setAuthentication(UsernamePasswordAuthenticationToken.authenticated(
+                principal, null, java.util.List.of()));
+        try {
+            SurveySolutionsService service = new SurveySolutionsService(
+                    new SurveySolutionsClientFactory(RestClient.builder(), properties, sessions));
+
+            org.assertj.core.api.Assertions.assertThatThrownBy(service::getQuestionnaires)
+                    .isInstanceOf(NoWorkspaceException.class);
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
+    }
+
+    @Test
+    void readsTheStructureOfAVersionFromHeadquartersOnlyOnce() {
+        UUID questionnaireId = UUID.fromString("588daf2d-0c72-4b89-bec9-254459a68983");
+        RestClient.Builder builder = RestClient.builder().baseUrl("http://hq.test");
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo(
+                        "http://hq.test/api/v1/statistics/questions"
+                                + "?questionnaireId=" + questionnaireId + "&version=1"))
+                .andRespond(withSuccess("[]", MediaType.APPLICATION_JSON));
+        server.expect(requestTo(
+                        "http://hq.test/api/v1/questionnaires/" + questionnaireId + "/1/document"))
+                .andRespond(withSuccess("""
+                        {"$type": "QuestionnaireDocument", "Children": [{
+                          "$type": "TextQuestion", "PublicKey": "q1", "VariableName": "region",
+                          "QuestionText": "Région", "QuestionType": 7, "Answers": []}]}
+                        """, MediaType.APPLICATION_JSON));
+        SurveySolutionsService service = new SurveySolutionsService(builder.build());
+
+        var first = service.getQuestions(questionnaireId, 1);
+        var second = service.getQuestions(questionnaireId, 1);
+
+        // Un second appel HQ ferait échouer le serveur simulé (requête inattendue).
+        assertThat(second).isSameAs(first).hasSize(1);
+        server.verify();
     }
 
     private String questionnairePage(int page, int totalCount) {

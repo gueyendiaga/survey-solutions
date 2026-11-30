@@ -76,4 +76,54 @@ describe('Coquille de l’application et expiration de session', () => {
     expect(auth.phase()).toBe('authenticated');
     expect(sidebar(fixture.nativeElement as HTMLElement)).toBeNull();
   });
+
+  it('affiche l’état vide quand le compte n’a aucun workspace', async () => {
+    const fixture = TestBed.createComponent(App);
+    const navigation = router.navigateByUrl('/');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    http.expectOne('/api/auth/csrf').flush({ token: 'csrf' });
+    http.expectOne('/api/auth/session').flush({
+      authenticated: true, username: 'gueye28', canReviewInterviews: true, workspace: null, workspaces: []
+    });
+    await navigation;
+    fixture.detectChanges();
+    const element = fixture.nativeElement as HTMLElement;
+
+    // Aucune requête de données : le tableau de bord n'est pas affiché.
+    http.expectNone('/api/dashboard');
+    expect(element.querySelector('app-no-workspace h1')?.textContent).toContain('Aucun workspace disponible');
+    expect(element.textContent).toContain('gueye28');
+    expect(element.querySelector('app-workspace-switcher')).toBeNull();
+  });
+
+  it('recharge le tableau de bord après un changement de workspace', async () => {
+    const fixture = TestBed.createComponent(App);
+    const navigation = router.navigateByUrl('/');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    http.expectOne('/api/auth/csrf').flush({ token: 'csrf' });
+    const workspaces = [{ name: 'endes', displayName: 'endes' }, { name: 'rvagrspil', displayName: 'Recensement' }];
+    http.expectOne('/api/auth/session').flush({
+      authenticated: true, username: 'gueye28', canReviewInterviews: true, workspace: 'endes', workspaces
+    });
+    await navigation;
+    fixture.detectChanges();
+    http.expectOne('/api/dashboard').flush(dashboardResponse());
+    fixture.detectChanges();
+    const element = fixture.nativeElement as HTMLElement;
+    expect(element.querySelector('app-workspace-switcher .trigger')?.textContent).toContain('endes');
+
+    element.querySelector<HTMLButtonElement>('app-workspace-switcher .trigger')!.click();
+    fixture.detectChanges();
+    element.querySelectorAll<HTMLButtonElement>('app-workspace-switcher .option')[1].click();
+    http.expectOne('/api/auth/csrf').flush({ token: 'csrf' });
+    http.expectOne('/api/workspaces/current').flush({
+      authenticated: true, username: 'gueye28', canReviewInterviews: true, workspace: 'rvagrspil', workspaces
+    });
+    fixture.detectChanges();
+
+    expect(TestBed.inject(CatalogService).questionnaires()).toEqual([]);
+    http.expectOne('/api/dashboard').flush(dashboardResponse());
+    fixture.detectChanges();
+    expect(element.querySelector('app-workspace-switcher .trigger')?.textContent).toContain('Recensement');
+  });
 });

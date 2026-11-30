@@ -52,7 +52,8 @@ class SyncServiceTest {
                 "id$1", QUESTIONNAIRE_ID.toString(), 1, "Enquête", "survey", null, false, false)));
         when(surveySolutions.getQuestions(QUESTIONNAIRE_ID, 1)).thenReturn(List.of());
         when(surveySolutions.getDataFingerprint(QUESTIONNAIRE_ID, 1)).thenReturn("2|2026-11-05");
-        when(repository.startSync(any(), anyLong(), any(), any())).thenReturn(7L);
+        when(surveySolutions.currentWorkspace()).thenReturn("endes");
+        when(repository.startSync(any(), anyLong(), any(), any(), any())).thenReturn(7L);
         when(surveySolutions.getAssignments(QUESTIONNAIRE_ID, 1)).thenReturn(List.of());
         when(surveySolutions.getTeamMembers()).thenReturn(List.of(
                 new SurveySolutionsDtos.TeamMember("enq1", "sup1", false, true)));
@@ -78,7 +79,7 @@ class SyncServiceTest {
         verify(repository).replaceVersion(eq(QUESTIONNAIRE_ID), eq(1L), any(),
                 eq(new AnalyticsRepository.FieldMetadata(interviews, List.of())), any());
 
-        verify(repository).startSync(QUESTIONNAIRE_ID, 1, "MANUAL", "2|2026-11-05");
+        verify(repository).startSync(QUESTIONNAIRE_ID, 1, "endes", "MANUAL", "2|2026-11-05");
         verify(repository).recordExportJob(7L, 42L);
         verify(exportClient).awaitCompletion(42L);
         verify(repository).finishSync(7L, 2, 5);
@@ -102,7 +103,7 @@ class SyncServiceTest {
 
     @Test
     void scheduledRunSkipsVersionsWhoseDataDidNotChange() {
-        when(repository.latestSuccessfulSync(QUESTIONNAIRE_ID, 1)).thenReturn(Optional.of(
+        when(repository.latestSuccessfulSync(QUESTIONNAIRE_ID, 1, "endes")).thenReturn(Optional.of(
                 new AnalyticsRepository.SyncRun(1, QUESTIONNAIRE_ID, 1, "SUCCEEDED", "SCHEDULED",
                         Instant.now(), Instant.now(), 2, 5, "2|2026-11-05", null)));
 
@@ -113,7 +114,7 @@ class SyncServiceTest {
 
     @Test
     void scheduledRunSynchronizesChangedVersions() {
-        when(repository.latestSuccessfulSync(QUESTIONNAIRE_ID, 1)).thenReturn(Optional.of(
+        when(repository.latestSuccessfulSync(QUESTIONNAIRE_ID, 1, "endes")).thenReturn(Optional.of(
                 new AnalyticsRepository.SyncRun(1, QUESTIONNAIRE_ID, 1, "SUCCEEDED", "SCHEDULED",
                         Instant.now(), Instant.now(), 1, 2, "1|2026-11-01", null)));
         when(exportClient.startTabularExport(QUESTIONNAIRE_ID, 1))
@@ -121,7 +122,7 @@ class SyncServiceTest {
 
         service.synchronizeChangedQuestionnaires();
 
-        verify(repository).startSync(QUESTIONNAIRE_ID, 1, "SCHEDULED", "2|2026-11-05");
+        verify(repository).startSync(QUESTIONNAIRE_ID, 1, "endes", "SCHEDULED", "2|2026-11-05");
     }
 
     /** Exécute les tâches immédiatement, dans le fil du test. */

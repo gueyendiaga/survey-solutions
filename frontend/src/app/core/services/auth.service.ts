@@ -1,13 +1,25 @@
 import { HttpClient, HttpErrorResponse, HttpInterceptorFn } from '@angular/common/http';
-import { Injectable, inject, signal } from '@angular/core';
+import { Injectable, computed, inject, signal } from '@angular/core';
 import { CanActivateFn, Router } from '@angular/router';
 import { Observable, catchError, map, of, shareReplay, switchMap, tap, throwError, timeout } from 'rxjs';
+
+export interface Workspace {
+  name: string;
+  displayName: string;
+}
 
 export interface AuthSession {
   authenticated: boolean;
   username: string | null;
   canReviewInterviews: boolean;
+  /** Workspace HQ courant (null : aucun workspace accessible, ou HQ sans workspaces). */
+  workspace?: string | null;
+  /** Workspaces accessibles (null : HQ sans workspaces, le workspace configuré s'applique). */
+  workspaces?: Workspace[] | null;
 }
+
+const WORKSPACE_PREFERENCE = 'survey-analytics:workspace:';
+const ANONYMOUS: AuthSession = { authenticated: false, username: null, canReviewInterviews: false };
 
 type AuthPhase = 'checking' | 'anonymous' | 'authenticated';
 
@@ -17,6 +29,15 @@ export class AuthService {
   readonly phase = signal<AuthPhase>('checking');
   readonly username = signal<string | null>(null);
   readonly connectionError = signal('');
+  readonly workspace = signal<string | null>(null);
+  /** null : HQ sans workspaces (pas de sélecteur) ; [] : compte sans aucun workspace. */
+  readonly workspaces = signal<Workspace[] | null>(null);
+  /** Nom affiché du workspace courant. */
+  readonly workspaceLabel = computed(() => {
+    const current = this.workspace();
+    return this.workspaces()?.find((item) => item.name === current)?.displayName ?? current;
+  });
+  readonly hasNoWorkspace = computed(() => this.workspaces()?.length === 0);
   private sessionCheck$: Observable<AuthSession> | null = null;
 
   ensureSession(): Observable<AuthSession> {
@@ -45,7 +66,9 @@ export class AuthService {
         tap(() => {
           this.applySession(session);
           this.sessionCheck$ = of(session);
-        })
+        }),
+        // Revient sur le dernier workspace choisi par cet utilisateur, s'il y a toujours accès.
+        switchMap(() => this.restorePreferredWorkspace(session))
       )),
       map(() => undefined),
       catchError((error: unknown) => {
@@ -61,26 +84,62 @@ export class AuthService {
     return this.http.get('/api/auth/csrf').pipe(
       switchMap(() => this.http.post<void>('/api/auth/logout', {})),
       tap(() => {
-        this.username.set(null);
-        this.phase.set('anonymous');
-        this.sessionCheck$ = of({ authenticated: false, username: null, canReviewInterviews: false });
+        this.applySession(ANONYMOUS);
+        this.sessionCheck$ = of(ANONYMOUS);
       })
     );
   }
 
+  /** Change le workspace courant de la session ; les données affichées doivent être rechargées. */
+  selectWorkspace(name: string): Observable<void> {
+    return this.http.get('/api/auth/csrf').pipe(
+      switchMap(() => this.http.put<AuthSession>('/api/workspaces/current', { name })),
+      tap((session) => {
+        this.applySession(session);
+        this.sessionCheck$ = of(session);
+        this.rememberWorkspace(session);
+      }),
+      map(() => undefined)
+    );
+  }
+
+  private restorePreferredWorkspace(session: AuthSession): Observable<void> {
+    const preferred = readPreference(session.username);
+    const available = session.workspaces ?? [];
+    if (!preferred || preferred === session.workspace || !available.some((item) => item.name === preferred)) {
+      return of(undefined);
+    }
+    // Un échec n'empêche pas la connexion : le premier workspace reste sélectionné.
+    return this.selectWorkspace(preferred).pipe(catchError(() => of(undefined)));
+  }
+
+  private rememberWorkspace(session: AuthSession): void {
+    if (!session.username || !session.workspace) {
+      return;
+    }
+    try {
+      window.localStorage.setItem(WORKSPACE_PREFERENCE + session.username, session.workspace);
+    } catch {
+      // Stockage indisponible (navigation privée) : le premier workspace sera repris.
+    }
+  }
+
   expireSession(): void {
-    this.username.set(null);
-    this.phase.set('anonymous');
-    this.sessionCheck$ = of({ authenticated: false, username: null, canReviewInterviews: false });
+    this.applySession(ANONYMOUS);
+    this.sessionCheck$ = of(ANONYMOUS);
   }
 
   private applySession(session: AuthSession): void {
     if (session.authenticated) {
       this.username.set(session.username);
+      this.workspace.set(session.workspace ?? null);
+      this.workspaces.set(session.workspaces ?? null);
       this.phase.set('authenticated');
       this.connectionError.set('');
     } else {
       this.username.set(null);
+      this.workspace.set(null);
+      this.workspaces.set(null);
       this.phase.set('anonymous');
     }
   }
@@ -148,6 +207,17 @@ export function reloadOnStaleBundle(
 /** Navigation réussie : le rechargement éventuel a fonctionné, on oublie le marqueur. */
 export function clearStaleBundleMarker(storage: Storage | null = safeSession()): void {
   storage?.removeItem(RELOAD_MARKER);
+}
+
+function readPreference(username: string | null): string | null {
+  if (!username) {
+    return null;
+  }
+  try {
+    return window.localStorage.getItem(WORKSPACE_PREFERENCE + username);
+  } catch {
+    return null;
+  }
 }
 
 function safeSession(): Storage | null {
