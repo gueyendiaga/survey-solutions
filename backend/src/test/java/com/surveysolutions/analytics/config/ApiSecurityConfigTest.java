@@ -110,6 +110,69 @@ class ApiSecurityConfigTest {
     }
 
     @Test
+    void loginExplainsWhenTheAccountHasNoAccessToTheWorkspace() throws Exception {
+        Cookie csrfCookie = csrf().getResponse().getCookie("XSRF-TOKEN");
+        mockMvc.perform(post("/api/auth/login")
+                        .cookie(csrfCookie)
+                        .header("X-XSRF-TOKEN", csrfCookie.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"username":"other-workspace","password":"secret"}
+                                """))
+                .andExpect(status().isForbidden())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers
+                        .jsonPath("$.code").value("HQ_ACCESS_DENIED"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers
+                        .jsonPath("$.workspace").value("primary"));
+    }
+
+    @Test
+    void sessionListsWorkspacesAndSwitchesOnlyToAnAccessibleOne() throws Exception {
+        Cookie csrfCookie = csrf().getResponse().getCookie("XSRF-TOKEN");
+        MvcResult login = mockMvc.perform(post("/api/auth/login")
+                        .cookie(csrfCookie)
+                        .header("X-XSRF-TOKEN", csrfCookie.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"username":"api-user","password":"secret"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers
+                        .jsonPath("$.workspace").value("endes"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers
+                        .jsonPath("$.workspaces[1].displayName").value("Recensement des véhicules"))
+                .andReturn();
+        MockHttpSession session = (MockHttpSession) login.getRequest().getSession(false);
+        Cookie nextCsrf = mockMvc.perform(get("/api/auth/csrf").session(session))
+                .andReturn().getResponse().getCookie("XSRF-TOKEN");
+
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put("/api/workspaces/current")
+                        .session(session)
+                        .cookie(nextCsrf)
+                        .header("X-XSRF-TOKEN", nextCsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"name":"rvagrspil"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers
+                        .jsonPath("$.workspace").value("rvagrspil"));
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put("/api/workspaces/current")
+                        .session(session)
+                        .cookie(nextCsrf)
+                        .header("X-XSRF-TOKEN", nextCsrf.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"name":"primary"}
+                                """))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(get("/api/workspaces").session(session))
+                .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers
+                        .jsonPath("$.workspace").value("rvagrspil"));
+    }
+
+    @Test
     void healthCheckRemainsPublic() throws Exception {
         mockMvc.perform(get("/api/health")).andExpect(status().isOk());
     }
@@ -121,12 +184,18 @@ class ApiSecurityConfigTest {
     public static class ApiUserAuthenticationProvider implements AuthenticationProvider {
         @Override
         public Authentication authenticate(Authentication authentication) {
+            if ("other-workspace".equals(authentication.getName())) {
+                throw new HqAccessDeniedException("primary");
+            }
             if (!"api-user".equals(authentication.getName())
                     || !"secret".equals(authentication.getCredentials())) {
                 throw new BadCredentialsException("Invalid test credentials");
             }
             return UsernamePasswordAuthenticationToken.authenticated(
-                    new HqApiUserPrincipal(authentication.getName(), (String) authentication.getCredentials()),
+                    new HqApiUserPrincipal(authentication.getName(), (String) authentication.getCredentials(),
+                            java.util.List.of(
+                                    new HqApiUserPrincipal.Workspace("endes", "endes"),
+                                    new HqApiUserPrincipal.Workspace("rvagrspil", "Recensement des véhicules"))),
                     null,
                     java.util.List.of(
                             new SimpleGrantedAuthority("ROLE_ANALYTICS_USER"),

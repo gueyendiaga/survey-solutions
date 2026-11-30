@@ -6,6 +6,9 @@ import { Dashboard, Questionnaire } from '../models/dashboard.models';
 /**
  * Catalogue des questionnaires et indicateurs globaux, partagé par le tableau de bord, la page
  * Questionnaires, le menu latéral et la page d'un questionnaire (accès direct par URL).
+ *
+ * <p>La liste des questionnaires se charge seule (un appel léger) : seul le tableau de bord
+ * demande les indicateurs globaux, qui lisent toutes les interviews dans HQ.
  */
 @Injectable({ providedIn: 'root' })
 export class CatalogService {
@@ -19,6 +22,8 @@ export class CatalogService {
   readonly selectedKey = signal('');
 
   private pending: Observable<Questionnaire[]> | null = null;
+  /** Incrémenté à chaque changement de workspace : les réponses d'avant sont ignorées. */
+  private generation = 0;
 
   static key(questionnaire: Pick<Questionnaire, 'questionnaireId' | 'version'>): string {
     return `${questionnaire.questionnaireId}$${questionnaire.version}`;
@@ -27,12 +32,16 @@ export class CatalogService {
   /** Recharge le catalogue et les indicateurs (filtrés par le questionnaire choisi, le cas échéant). */
   refresh(): void {
     const selected = this.questionnaires().find((item) => CatalogService.key(item) === this.selectedKey());
+    const generation = this.generation;
     this.loading.set(true);
     this.error.set(null);
     this.dashboard.set(null);
     this.pending = null;
     this.api.dashboard(selected?.questionnaireId, selected?.version).subscribe({
       next: (dashboard) => {
+        if (generation !== this.generation) {
+          return;
+        }
         this.dashboard.set(dashboard);
         this.questionnaires.set(dashboard.questionnaires);
         if (!dashboard.questionnaires.some((item) => CatalogService.key(item) === this.selectedKey())) {
@@ -41,8 +50,35 @@ export class CatalogService {
         this.loading.set(false);
       },
       error: () => {
+        if (generation !== this.generation) {
+          return;
+        }
         this.loading.set(false);
         this.error.set('Impossible de charger les données. Vérifiez la connexion à HQ et les permissions du compte API.');
+      }
+    });
+  }
+
+  /** Recharge uniquement la liste des questionnaires (page Questionnaires). */
+  reloadQuestionnaires(): void {
+    const generation = this.generation;
+    this.loading.set(true);
+    this.error.set(null);
+    this.pending = null;
+    this.api.questionnaires().subscribe({
+      next: (questionnaires) => {
+        if (generation !== this.generation) {
+          return;
+        }
+        this.questionnaires.set(questionnaires);
+        this.loading.set(false);
+      },
+      error: () => {
+        if (generation !== this.generation) {
+          return;
+        }
+        this.loading.set(false);
+        this.error.set('Impossible de charger les questionnaires depuis HQ.');
       }
     });
   }
@@ -55,40 +91,57 @@ export class CatalogService {
       this.refresh();
       return;
     }
+    const generation = this.generation;
     this.loading.set(true);
     this.error.set(null);
     this.dashboard.set(null);
     this.api.dashboard(questionnaire.questionnaireId, questionnaire.version).subscribe({
       next: (dashboard) => {
+        if (generation !== this.generation) {
+          return;
+        }
         this.dashboard.set(dashboard);
         this.loading.set(false);
       },
       error: () => {
+        if (generation !== this.generation) {
+          return;
+        }
         this.loading.set(false);
         this.error.set('Impossible de charger les indicateurs de ce questionnaire.');
       }
     });
   }
 
-  /** Charge le catalogue une seule fois (accès direct à l'URL d'un questionnaire). */
+  /**
+   * Charge la liste des questionnaires une seule fois (accès direct à l'URL d'un questionnaire).
+   * N'attend pas les indicateurs globaux du tableau de bord.
+   */
   ensureLoaded(): Observable<Questionnaire[]> {
     if (this.questionnaires().length) {
       return of(this.questionnaires());
     }
     if (!this.pending) {
+      const generation = this.generation;
       this.loading.set(true);
-      this.pending = this.api.dashboard().pipe(
-        tap((dashboard) => {
-          this.dashboard.set(dashboard);
-          this.questionnaires.set(dashboard.questionnaires);
+      this.pending = this.api.questionnaires().pipe(
+        tap((questionnaires) => {
+          if (generation === this.generation) {
+            this.questionnaires.set(questionnaires);
+          }
         }),
-        map((dashboard) => dashboard.questionnaires),
         catchError(() => {
-          this.error.set('Impossible de charger les questionnaires depuis HQ.');
-          this.pending = null;
+          if (generation === this.generation) {
+            this.error.set('Impossible de charger les questionnaires depuis HQ.');
+            this.pending = null;
+          }
           return of([] as Questionnaire[]);
         }),
-        finalize(() => this.loading.set(false)),
+        finalize(() => {
+          if (generation === this.generation) {
+            this.loading.set(false);
+          }
+        }),
         shareReplay(1)
       );
     }
@@ -100,5 +153,16 @@ export class CatalogService {
       map((questionnaires) => questionnaires.find((item) =>
         item.questionnaireId.toLowerCase() === questionnaireId.toLowerCase() && item.version === version) ?? null)
     );
+  }
+
+  /** Oublie le catalogue (changement de workspace) : les pages le rechargeront. */
+  reset(): void {
+    this.generation++;
+    this.pending = null;
+    this.dashboard.set(null);
+    this.questionnaires.set([]);
+    this.selectedKey.set('');
+    this.error.set(null);
+    this.loading.set(false);
   }
 }

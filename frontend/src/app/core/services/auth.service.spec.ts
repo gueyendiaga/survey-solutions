@@ -28,6 +28,82 @@ describe('AuthService', () => {
     expect(auth.username()).toBe('hq-user');
   });
 
+  describe('workspaces', () => {
+    const WORKSPACES = [
+      { name: 'endes', displayName: 'endes' },
+      { name: 'rvagrspil', displayName: 'Recensement des véhicules' }
+    ];
+
+    beforeEach(() => {
+      try {
+        window.localStorage.removeItem('survey-analytics:workspace:hq-user');
+      } catch {
+        // stockage indisponible
+      }
+    });
+
+    it('exposes the workspaces of the session and switches the current one', () => {
+      auth.ensureSession().subscribe();
+      http.expectOne('/api/auth/csrf').flush({ token: 'csrf' });
+      http.expectOne('/api/auth/session').flush({
+        authenticated: true, username: 'hq-user', canReviewInterviews: true,
+        workspace: 'endes', workspaces: WORKSPACES
+      });
+      expect(auth.workspaceLabel()).toBe('endes');
+      expect(auth.hasNoWorkspace()).toBeFalse();
+
+      let done = false;
+      auth.selectWorkspace('rvagrspil').subscribe(() => done = true);
+      http.expectOne('/api/auth/csrf').flush({ token: 'csrf' });
+      const put = http.expectOne('/api/workspaces/current');
+      expect(put.request.method).toBe('PUT');
+      expect(put.request.body).toEqual({ name: 'rvagrspil' });
+      put.flush({
+        authenticated: true, username: 'hq-user', canReviewInterviews: true,
+        workspace: 'rvagrspil', workspaces: WORKSPACES
+      });
+
+      expect(done).toBeTrue();
+      expect(auth.workspace()).toBe('rvagrspil');
+      expect(auth.workspaceLabel()).toBe('Recensement des véhicules');
+      expect(window.localStorage.getItem('survey-analytics:workspace:hq-user')).toBe('rvagrspil');
+    });
+
+    it('returns to the last chosen workspace after login', () => {
+      window.localStorage.setItem('survey-analytics:workspace:hq-user', 'rvagrspil');
+      let completed = false;
+      auth.login('hq-user', 'secret').subscribe(() => completed = true);
+      http.expectOne('/api/auth/csrf').flush({ token: 'csrf' });
+      http.expectOne('/api/auth/login').flush({
+        authenticated: true, username: 'hq-user', canReviewInterviews: true,
+        workspace: 'endes', workspaces: WORKSPACES
+      });
+      http.expectOne('/api/auth/csrf').flush({ token: 'csrf' });
+      expect(completed).toBeFalse();
+      http.expectOne('/api/auth/csrf').flush({ token: 'csrf' });
+      http.expectOne('/api/workspaces/current').flush({
+        authenticated: true, username: 'hq-user', canReviewInterviews: true,
+        workspace: 'rvagrspil', workspaces: WORKSPACES
+      });
+
+      expect(completed).toBeTrue();
+      expect(auth.workspace()).toBe('rvagrspil');
+    });
+
+    it('flags an account without any workspace and forgets workspaces on logout', () => {
+      auth.ensureSession().subscribe();
+      http.expectOne('/api/auth/csrf').flush({ token: 'csrf' });
+      http.expectOne('/api/auth/session').flush({
+        authenticated: true, username: 'hq-user', canReviewInterviews: true, workspace: null, workspaces: []
+      });
+      expect(auth.hasNoWorkspace()).toBeTrue();
+
+      auth.expireSession();
+      expect(auth.workspaces()).toBeNull();
+      expect(auth.hasNoWorkspace()).toBeFalse();
+    });
+  });
+
   it('initializes CSRF, authenticates and refreshes the CSRF token after login', () => {
     let completed = false;
     auth.login('hq-user', 'secret').subscribe(() => completed = true);

@@ -84,11 +84,11 @@ public class AnalyticsRepository {
 
     // ---- Synchronisations ------------------------------------------------------------------
 
-    public long startSync(UUID questionnaireId, long version, String trigger, String hqFingerprint) {
+    public long startSync(UUID questionnaireId, long version, String workspace, String trigger, String hqFingerprint) {
         Long id = jdbc.queryForObject("""
-                INSERT INTO sync_run (questionnaire_id, version, status, trigger, started_at, hq_fingerprint)
-                VALUES (?, ?, 'RUNNING', ?, ?, ?) RETURNING id
-                """, Long.class, questionnaireId, version, trigger, Timestamp.from(Instant.now()),
+                INSERT INTO sync_run (questionnaire_id, version, workspace, status, trigger, started_at, hq_fingerprint)
+                VALUES (?, ?, ?, 'RUNNING', ?, ?, ?) RETURNING id
+                """, Long.class, questionnaireId, version, blankToNull(workspace), trigger, Timestamp.from(Instant.now()),
                 hqFingerprint);
         return id == null ? 0 : id;
     }
@@ -121,18 +121,30 @@ public class AnalyticsRepository {
                 """, Timestamp.from(Instant.now()));
     }
 
-    public Optional<SyncRun> latestSync(UUID questionnaireId, long version) {
+    /** Dernière synchronisation d'une version depuis un workspace (null : sans workspace). */
+    public Optional<SyncRun> latestSync(UUID questionnaireId, long version, String workspace) {
         return querySync("""
-                SELECT * FROM sync_run WHERE questionnaire_id = ? AND version = ?
+                SELECT * FROM sync_run
+                WHERE questionnaire_id = ? AND version = ? AND workspace IS NOT DISTINCT FROM ?
                 ORDER BY started_at DESC, id DESC LIMIT 1
-                """, questionnaireId, version);
+                """, questionnaireId, version, blankToNull(workspace));
     }
 
-    public Optional<SyncRun> latestSuccessfulSync(UUID questionnaireId, long version) {
+    /**
+     * Dernière synchronisation réussie d'une version depuis un workspace, à condition que les
+     * données en base viennent encore de lui (aucun import réussi depuis un autre workspace après).
+     */
+    public Optional<SyncRun> latestSuccessfulSync(UUID questionnaireId, long version, String workspace) {
         return querySync("""
-                SELECT * FROM sync_run WHERE questionnaire_id = ? AND version = ? AND status = 'SUCCEEDED'
-                ORDER BY finished_at DESC, id DESC LIMIT 1
-                """, questionnaireId, version);
+                SELECT * FROM (
+                    SELECT * FROM sync_run WHERE questionnaire_id = ? AND version = ? AND status = 'SUCCEEDED'
+                    ORDER BY finished_at DESC, id DESC LIMIT 1) last
+                WHERE last.workspace IS NOT DISTINCT FROM ?
+                """, questionnaireId, version, blankToNull(workspace));
+    }
+
+    private static String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value.trim();
     }
 
     private Optional<SyncRun> querySync(String sql, Object... args) {
@@ -339,10 +351,15 @@ public class AnalyticsRepository {
     /** Composition des équipes, avec l'état des comptes enquêteurs et de leurs tablettes. */
     public void replaceTeamMembers(List<TeamMember> members) {
         transactions.executeWithoutResult(status -> {
-            jdbc.update("DELETE FROM team_member");
+            // Les comptes HQ sont communs à tous les workspaces : une synchronisation met à jour
+            // ses équipes sans effacer celles des autres workspaces.
             jdbc.batchUpdate("""
                     INSERT INTO team_member (interviewer_name, supervisor_name, locked, device_linked)
                     VALUES (?, ?, ?, ?)
+                    ON CONFLICT (interviewer_name) DO UPDATE SET
+                        supervisor_name = EXCLUDED.supervisor_name,
+                        locked = EXCLUDED.locked,
+                        device_linked = EXCLUDED.device_linked
                     """, members.stream()
                             .map(member -> new Object[] {
                                 member.interviewer(), member.supervisor(), member.locked(), member.deviceLinked()})

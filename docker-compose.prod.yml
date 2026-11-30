@@ -1,0 +1,73 @@
+# Déploiement de production de Survey Analytics, connecté au Survey Solutions HQ de l'ANSD.
+#   docker compose -f docker-compose.prod.yml --env-file .env.production up -d --build
+# Voir DEPLOIEMENT.md.
+name: survey-analytics
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
+services:
+  analytics-db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: analytics
+      POSTGRES_USER: analytics
+      POSTGRES_PASSWORD: ${ANALYTICS_DB_PASSWORD:?Définir ANALYTICS_DB_PASSWORD dans .env.production}
+      TZ: UTC
+    volumes:
+      - analytics-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U analytics -d analytics"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    logging: *logging
+    # Base non exposée : accessible uniquement depuis le réseau interne Docker.
+
+  backend:
+    build:
+      context: ./backend
+    image: survey-analytics-backend:${ANALYTICS_VERSION:-latest}
+    restart: unless-stopped
+    depends_on:
+      analytics-db:
+        condition: service_healthy
+    environment:
+      ANALYTICS_DB_URL: jdbc:postgresql://analytics-db:5432/analytics
+      ANALYTICS_DB_USERNAME: analytics
+      ANALYTICS_DB_PASSWORD: ${ANALYTICS_DB_PASSWORD}
+      SURVEY_SOLUTIONS_BASE_URL: ${SURVEY_SOLUTIONS_BASE_URL:?Définir SURVEY_SOLUTIONS_BASE_URL (URL du HQ de l'ANSD)}
+      SURVEY_SOLUTIONS_WORKSPACE: ${SURVEY_SOLUTIONS_WORKSPACE:-endes}
+      ANALYTICS_ALLOWED_ORIGIN: ${ANALYTICS_ALLOWED_ORIGIN:?Définir ANALYTICS_ALLOWED_ORIGIN (URL publique de la plateforme)}
+      ANALYTICS_SESSION_COOKIE_SECURE: ${ANALYTICS_SESSION_COOKIE_SECURE:-true}
+      ANALYTICS_SYNC_INTERVAL: ${ANALYTICS_SYNC_INTERVAL:-PT30M}
+      ANALYTICS_EXPORT_TIMEOUT: ${ANALYTICS_EXPORT_TIMEOUT:-PT30M}
+      ANALYTICS_STATUSES: ${ANALYTICS_STATUSES:-Completed,ApprovedBySupervisor,ApprovedByHeadquarters}
+      ANALYTICS_REPORT_ORGANIZATION: ${ANALYTICS_REPORT_ORGANIZATION:-Agence nationale de la Statistique et de la Démographie (ANSD)}
+      ANALYTICS_REPORT_CRON: ${ANALYTICS_REPORT_CRON:-0 0 7 * * *}
+      ANALYTICS_REPORT_RETENTION: ${ANALYTICS_REPORT_RETENTION:-30}
+      JAVA_OPTS: ${ANALYTICS_JAVA_OPTS:--XX:MaxRAMPercentage=75 -Duser.timezone=UTC}
+    volumes:
+      # Certificats d'autorité internes (PKI ANSD) si le HQ utilise un certificat non public.
+      - ./deploy/certs:/certs:ro
+    logging: *logging
+
+  frontend:
+    build:
+      context: ./frontend
+    image: survey-analytics-frontend:${ANALYTICS_VERSION:-latest}
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      # Par défaut, écoute locale : le reverse proxy HTTPS de l'hôte publie la plateforme.
+      - "${ANALYTICS_HTTP_BIND:-127.0.0.1:8088}:80"
+    logging: *logging
+
+volumes:
+  analytics-db:

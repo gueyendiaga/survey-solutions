@@ -76,10 +76,20 @@ public class SurveySolutionsProperties {
         this.workspace = workspace == null ? "" : workspace.trim();
     }
 
-    /** URL de base HQ incluant le workspace éventuel, sans barre oblique finale. */
+    /** URL de base HQ incluant le workspace configuré, sans barre oblique finale. */
     public String getApiBaseUrl() {
-        String base = baseUrl == null ? "" : baseUrl.replaceAll("/+$", "");
-        return workspace.isBlank() ? base : base + "/" + workspace;
+        return getApiBaseUrl(workspace);
+    }
+
+    /** URL de base HQ pour un workspace donné (vide ou null : sans workspace). */
+    public String getApiBaseUrl(String workspaceName) {
+        String base = getRootUrl();
+        return workspaceName == null || workspaceName.isBlank() ? base : base + "/" + workspaceName.trim();
+    }
+
+    /** URL racine du HQ, sans workspace ni barre oblique finale. */
+    public String getRootUrl() {
+        return baseUrl == null ? "" : baseUrl.replaceAll("/+$", "");
     }
 
     public Duration getSyncInterval() {

@@ -1,0 +1,63 @@
+<div class="switcher" [class.collapsed]="collapsed()" [class.open]="open()">
+  <button
+    type="button"
+    class="trigger"
+    (click)="toggle()"
+    [disabled]="busy()"
+    aria-haspopup="listbox"
+    [attr.aria-expanded]="open()"
+    [attr.aria-label]="'Workspace : ' + (currentWorkspace()?.displayName ?? 'aucun') + '. Changer de workspace'"
+    [title]="currentWorkspace()?.displayName ?? ''">
+    <span class="badge" aria-hidden="true">{{ initials(currentWorkspace()) }}</span>
+    <span class="text">
+      <span class="caption">Workspace</span>
+      <span class="name">{{ currentWorkspace()?.displayName ?? 'Choisir un workspace' }}</span>
+    </span>
+    @if (busy()) {
+      <span class="spinner" aria-hidden="true"></span>
+    } @else {
+      <svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5" /></svg>
+    }
+  </button>
+
+  @if (open()) {
+    <div class="panel">
+      <p class="panel-title">{{ workspaces().length }} workspace(s) accessible(s)</p>
+      @if (searchable()) {
+        <input
+          class="search"
+          type="search"
+          placeholder="Rechercher un workspace"
+          aria-label="Rechercher un workspace"
+          [value]="query()"
+          (input)="query.set($any($event.target).value)" />
+      }
+      <ul class="options" role="listbox" aria-label="Workspaces">
+        @for (workspace of visible(); track workspace.name) {
+          <li>
+            <button
+              type="button"
+              class="option"
+              role="option"
+              [attr.aria-selected]="workspace.name === current()"
+              [class.selected]="workspace.name === current()"
+              (click)="choose(workspace)">
+              <span class="badge small" aria-hidden="true">{{ initials(workspace) }}</span>
+              <span class="option-text">
+                <span class="option-name">{{ workspace.displayName }}</span>
+                @if (workspace.displayName !== workspace.name) {
+                  <span class="option-id">{{ workspace.name }}</span>
+                }
+              </span>
+              @if (workspace.name === current()) {
+                <svg class="check" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 5 5 9-10" /></svg>
+              }
+            </button>
+          </li>
+        } @empty {
+          <li class="no-match">Aucun workspace ne correspond.</li>
+        }
+      </ul>
+    </div>
+  }
+</div>

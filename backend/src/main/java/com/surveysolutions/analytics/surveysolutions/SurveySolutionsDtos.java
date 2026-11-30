@@ -13,6 +13,15 @@ import java.util.Map;
 public final class SurveySolutionsDtos {
     private SurveySolutionsDtos() {}
 
+    public record WorkspacePage(
+            @JsonProperty("Workspaces") List<HqWorkspace> workspaces,
+            @JsonProperty("TotalCount") int totalCount) {}
+
+    public record HqWorkspace(
+            @JsonProperty("Name") String name,
+            @JsonProperty("DisplayName") String displayName,
+            @JsonProperty("DisabledAtUtc") String disabledAtUtc) {}
+
     public record QuestionnairePage(
             @JsonProperty("Questionnaires") List<Questionnaire> questionnaires,
             @JsonProperty("TotalCount") int totalCount) {}

@@ -1,0 +1,45 @@
+<section class="empty" aria-labelledby="no-workspace-title">
+  <div class="art" aria-hidden="true">
+    <svg viewBox="0 0 200 150">
+      <defs>
+        <linearGradient id="nw-card" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stop-color="#ffffff" />
+          <stop offset="1" stop-color="#eef0fa" />
+        </linearGradient>
+        <linearGradient id="nw-accent" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stop-color="#1e3398" />
+          <stop offset="1" stop-color="#5b6bc0" />
+        </linearGradient>
+      </defs>
+      <ellipse cx="100" cy="134" rx="70" ry="8" fill="#e3e7f3" />
+      <rect x="34" y="38" width="92" height="74" rx="14" fill="url(#nw-card)" stroke="#d6dbf2" stroke-width="2" transform="rotate(-8 80 75)" />
+      <rect x="70" y="26" width="96" height="78" rx="14" fill="#fff" stroke="#bcc3e6" stroke-width="2" />
+      <rect x="84" y="42" width="26" height="26" rx="8" fill="url(#nw-accent)" opacity="0.9" />
+      <rect x="118" y="46" width="36" height="6" rx="3" fill="#d6dbf2" />
+      <rect x="118" y="58" width="24" height="6" rx="3" fill="#e6e9f4" />
+      <rect x="84" y="78" width="70" height="6" rx="3" fill="#eef0fa" />
+      <rect x="84" y="90" width="50" height="6" rx="3" fill="#eef0fa" />
+      <circle cx="160" cy="108" r="18" fill="#fdf1e2" stroke="#c27c1e" stroke-width="2" />
+      <path d="M160 99v11" stroke="#c27c1e" stroke-width="3" stroke-linecap="round" />
+      <circle cx="160" cy="116" r="2" fill="#c27c1e" />
+    </svg>
+  </div>
+  <p class="eyebrow">Espace de travail</p>
+  <h1 id="no-workspace-title">Aucun workspace disponible</h1>
+  <p class="lead">
+    @if (username()) {
+      Le compte HQ <strong>{{ username() }}</strong> est bien reconnu, mais il n’est rattaché à aucun workspace actif.
+    } @else {
+      Votre compte HQ est bien reconnu, mais il n’est rattaché à aucun workspace actif.
+    }
+    Les questionnaires, le suivi terrain et les rapports dépendent d’un workspace.
+  </p>
+  <ol class="steps">
+    <li><span class="step">1</span>Demandez à un administrateur du HQ de rattacher votre compte API à un workspace.</li>
+    <li><span class="step">2</span>Vérifiez que ce workspace n’est pas désactivé dans HQ.</li>
+    <li><span class="step">3</span>Reconnectez-vous pour charger vos workspaces.</li>
+  </ol>
+  <button type="button" class="reconnect" (click)="reconnect.emit()" [disabled]="busy()">
+    {{ busy() ? 'Déconnexion…' : 'Se reconnecter' }}
+  </button>
+</section>

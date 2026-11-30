@@ -21,8 +21,14 @@ public class SurveySolutionsService {
     private static final int INTERVIEW_PAGE_SIZE = 100;
     private static final int MAX_PAGES = 1000;
 
+    private static final int WORKSPACE_PAGE_SIZE = 100;
+    /** Versions de questionnaire gardées en cache (leur structure ne change jamais dans HQ). */
+    private static final int STRUCTURE_CACHE_SIZE = 64;
+
     private final SurveySolutionsClientFactory clients;
     private final RestClient testClient;
+    private final Map<String, List<Question>> questionsCache = lruCache();
+    private final Map<String, List<String>> identifyingCache = lruCache();
 
     @Autowired
     public SurveySolutionsService(SurveySolutionsClientFactory clients) {
@@ -66,11 +72,104 @@ public class SurveySolutionsService {
      * Vérifie les identifiants fournis par un utilisateur sur une route HQ réservée à l'API.
      * Les identifiants sont retenus dans le principal de session pour les appels HQ ultérieurs.
      */
-    public boolean isApiUser(String username, String password) {
+    /** Résultat de la vérification d'un compte auprès de l'API HQ. */
+    public enum ApiUserCheck {
+        /** Compte API user valide pour le workspace configuré. */
+        VALID,
+        /** HQ refuse les identifiants (401). */
+        INVALID_CREDENTIALS,
+        /** Identifiants reconnus, mais sans accès à ce workspace ou sans rôle API (403). */
+        ACCESS_DENIED
+    }
+
+    /** Résultat de la lecture des workspaces d'un compte. */
+    public record WorkspaceListing(ApiUserCheck check, boolean supported, List<HqWorkspace> workspaces) {}
+
+    /**
+     * Workspaces actifs accessibles au compte. La route racine est essayée d'abord ; si HQ la
+     * refuse (elle pointe sur le workspace par défaut), la route du workspace de repli est essayée.
+     * {@code supported = false} : HQ sans gestion des workspaces (route absente).
+     */
+    public WorkspaceListing listWorkspaces(String username, String password, String fallbackWorkspace) {
+        RestClient client = rootClientFor(username, password);
+        WorkspaceListing listing = listWorkspaces(client, "");
+        if (listing.check() == ApiUserCheck.ACCESS_DENIED
+                && fallbackWorkspace != null && !fallbackWorkspace.isBlank()) {
+            WorkspaceListing fallback = listWorkspaces(client, fallbackWorkspace.trim());
+            if (fallback.supported()) {
+                return fallback;
+            }
+        }
+        return listing;
+    }
+
+    private WorkspaceListing listWorkspaces(RestClient client, String workspace) {
+        Map<String, HqWorkspace> workspaces = new java.util.LinkedHashMap<>();
+        int pages = 0;
         try {
-            QuestionnairePage page = clientFor(username, password)
+            int totalCount;
+            do {
+                int offset = workspaces.size();
+                WorkspacePage page = client.get()
+                        .uri(uri -> uri.path(inWorkspace(workspace, "/api/v1/workspaces"))
+                                .queryParam("offset", offset)
+                                .queryParam("limit", WORKSPACE_PAGE_SIZE)
+                                .build())
+                        .retrieve()
+                        .body(WorkspacePage.class);
+                if (page == null || page.workspaces() == null) {
+                    throw new IllegalStateException("HQ a renvoyé une liste de workspaces invalide.");
+                }
+                int before = workspaces.size();
+                page.workspaces().forEach(item -> {
+                    if (item.name() != null && !item.name().isBlank()) {
+                        workspaces.putIfAbsent(item.name(), item);
+                    }
+                });
+                totalCount = page.totalCount();
+                pages++;
+                // Arrêt si HQ ne renvoie plus rien de nouveau (pagination ignorée ou terminée).
+                if (workspaces.size() == before || pages >= MAX_PAGES) {
+                    break;
+                }
+            } while (workspaces.size() < totalCount);
+        } catch (RestClientResponseException exception) {
+            int status = exception.getStatusCode().value();
+            if (status == HttpStatus.UNAUTHORIZED.value()) {
+                return new WorkspaceListing(ApiUserCheck.INVALID_CREDENTIALS, true, List.of());
+            }
+            if (status == HttpStatus.FORBIDDEN.value()) {
+                return new WorkspaceListing(ApiUserCheck.ACCESS_DENIED, true, List.of());
+            }
+            if (status == HttpStatus.NOT_FOUND.value()) {
+                return new WorkspaceListing(ApiUserCheck.VALID, false, List.of());
+            }
+            throw exception;
+        }
+        return new WorkspaceListing(ApiUserCheck.VALID, true, workspaces.values().stream()
+                .filter(item -> item.disabledAtUtc() == null || item.disabledAtUtc().isBlank())
+                .toList());
+    }
+
+    /** Vérifie le compte sur un workspace précis (rôle API et accès au workspace). */
+    public ApiUserCheck checkApiUser(String username, String password, String workspace) {
+        return checkApiUser(rootClientFor(username, password), inWorkspace(workspace, "/api/v1/questionnaires"));
+    }
+
+    public ApiUserCheck checkApiUser(String username, String password) {
+        return checkApiUser(clientFor(username, password), "/api/v1/questionnaires");
+    }
+
+    /** Workspace des appels HQ en cours (vide pour un client de test). */
+    public String currentWorkspace() {
+        return clients == null ? "" : clients.currentWorkspace();
+    }
+
+    private ApiUserCheck checkApiUser(RestClient client, String path) {
+        try {
+            QuestionnairePage page = client
                     .get()
-                    .uri(uri -> uri.path("/api/v1/questionnaires")
+                    .uri(uri -> uri.path(path)
                             .queryParam("limit", 1)
                             .queryParam("offset", 1)
                             .build())
@@ -79,11 +178,13 @@ public class SurveySolutionsService {
             if (page == null || page.questionnaires() == null) {
                 throw new IllegalStateException("HQ a renvoyé un catalogue de questionnaires vide ou invalide.");
             }
-            return true;
+            return ApiUserCheck.VALID;
         } catch (RestClientResponseException exception) {
-            if (exception.getStatusCode().value() == HttpStatus.UNAUTHORIZED.value()
-                    || exception.getStatusCode().value() == HttpStatus.FORBIDDEN.value()) {
-                return false;
+            if (exception.getStatusCode().value() == HttpStatus.UNAUTHORIZED.value()) {
+                return ApiUserCheck.INVALID_CREDENTIALS;
+            }
+            if (exception.getStatusCode().value() == HttpStatus.FORBIDDEN.value()) {
+                return ApiUserCheck.ACCESS_DENIED;
             }
             throw exception;
         }
@@ -277,6 +378,17 @@ public class SurveySolutionsService {
 
     /** Variables des questions d'identification (région, commune, zone…), dans l'ordre du questionnaire. */
     public List<String> getIdentifyingVariables(UUID questionnaireId, long version) {
+        String key = structureKey(questionnaireId, version);
+        List<String> cached = identifyingCache.get(key);
+        if (cached != null) {
+            return cached;
+        }
+        List<String> variables = loadIdentifyingVariables(questionnaireId, version);
+        identifyingCache.put(key, variables);
+        return variables;
+    }
+
+    private List<String> loadIdentifyingVariables(UUID questionnaireId, long version) {
         JsonNode items = graphql("""
                 query($id: UUID!, $version: Long!) {
                   questionnaireItems(id: $id, version: $version) { variable identifying entityType }
@@ -287,7 +399,7 @@ public class SurveySolutionsService {
                 variables.add(text(item, "variable"));
             }
         }
-        return variables;
+        return List.copyOf(variables);
     }
 
     private JsonNode graphql(String query, Map<String, Object> variables) {
@@ -364,7 +476,23 @@ public class SurveySolutionsService {
         return users;
     }
 
+    /**
+     * Questions d'une version. La structure d'une version publiée dans HQ ne change pas : elle est
+     * gardée en cache par workspace, ce qui évite deux appels HQ (dont le document complet) à
+     * chaque affichage.
+     */
     public List<Question> getQuestions(UUID questionnaireId, long version) {
+        String key = structureKey(questionnaireId, version);
+        List<Question> cached = questionsCache.get(key);
+        if (cached != null) {
+            return cached;
+        }
+        List<Question> questions = loadQuestions(questionnaireId, version);
+        questionsCache.put(key, questions);
+        return questions;
+    }
+
+    private List<Question> loadQuestions(UUID questionnaireId, long version) {
         RestClient client = currentClient();
         Question[] questions = client.get()
                 .uri(uri -> uri.path("/api/v1/statistics/questions")
@@ -707,6 +835,30 @@ public class SurveySolutionsService {
 
     private RestClient currentClient() {
         return clients == null ? testClient : clients.currentUserClient();
+    }
+
+    private String structureKey(UUID questionnaireId, long version) {
+        return currentWorkspace() + "|" + questionnaireId.toString().toLowerCase() + "|" + version;
+    }
+
+    private static <T> Map<String, T> lruCache() {
+        return java.util.Collections.synchronizedMap(new java.util.LinkedHashMap<>(16, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<String, T> eldest) {
+                return size() > STRUCTURE_CACHE_SIZE;
+            }
+        });
+    }
+
+    private static String inWorkspace(String workspace, String path) {
+        return workspace == null || workspace.isBlank() ? path : "/" + workspace.trim() + path;
+    }
+
+    /** Client sur la racine du HQ (sans workspace), pour des chemins déjà préfixés. */
+    private RestClient rootClientFor(String username, String password) {
+        return clients == null
+                ? testClient.mutate().defaultHeaders(headers -> headers.setBasicAuth(username, password)).build()
+                : clients.forCredentials(username, password, "");
     }
 
     private RestClient clientFor(String username, String password) {

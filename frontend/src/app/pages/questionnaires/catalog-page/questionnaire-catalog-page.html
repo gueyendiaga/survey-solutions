@@ -20,7 +20,7 @@
       <button
         type="button"
         class="inline-flex h-10 items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 text-sm font-semibold text-slate-700 shadow-sm transition hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-800 disabled:cursor-not-allowed disabled:opacity-50"
-        (click)="catalog.refresh()"
+        (click)="catalog.reloadQuestionnaires()"
         [disabled]="catalog.loading()">
         <svg class="h-4 w-4 fill-none stroke-current stroke-[1.8]" [class.animate-spin]="catalog.loading()" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M20 11a8 8 0 0 0-14.6-4.5L4 8M4 4v4h4M4 13a8 8 0 0 0 14.6 4.5L20 16m0 4v-4h-4" /></svg>
         Actualiser
@@ -31,7 +31,7 @@
   @if (catalog.error(); as message) {
     <section class="mb-5 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3.5 text-amber-900" role="alert">
       <div><strong class="text-sm font-semibold">Les données ne sont pas disponibles</strong><p class="mt-1 text-sm text-amber-800">{{ message }}</p></div>
-      <button type="button" class="rounded-lg border border-amber-300 bg-white px-3 py-2 text-xs font-semibold text-amber-900 transition hover:bg-amber-100" (click)="catalog.refresh()">Réessayer</button>
+      <button type="button" class="rounded-lg border border-amber-300 bg-white px-3 py-2 text-xs font-semibold text-amber-900 transition hover:bg-amber-100" (click)="catalog.reloadQuestionnaires()">Réessayer</button>
     </section>
   }
 

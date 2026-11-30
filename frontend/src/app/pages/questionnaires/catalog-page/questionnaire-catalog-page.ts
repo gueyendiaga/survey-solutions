@@ -16,7 +16,7 @@ export class QuestionnaireCatalogPageComponent implements OnInit {
 
   ngOnInit(): void {
     if (!this.catalog.questionnaires().length && !this.catalog.loading()) {
-      this.catalog.refresh();
+      this.catalog.reloadQuestionnaires();
     }
   }
 }
