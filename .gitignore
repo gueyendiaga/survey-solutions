@@ -10,3 +10,4 @@ frontend/.vscode/
 .env.production
 deploy/certs/*.crt
 deploy/certs/*.pem
+/CONTEXT.md
